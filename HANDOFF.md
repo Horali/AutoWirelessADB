@@ -10,11 +10,14 @@ to TLS wireless ADB on allowed Wi-Fi. Repo: github.com/Horali/AutoWirelessADB
 
 ## Current state
 
-- v0.1.0 works. 45 unit tests pass (`py -3.12 -m pytest -q`).
+- v0.1.0 works. 47 unit tests pass (`py -3.12 -m pytest -q`).
 - Live `status` against the real phone is correct (USB + TLS link seen).
 - Allowlist (local config): "Pribadi", "Kos gk atas" (exact, case-sensitive).
 - Notifications go to the phone (`notify_target = "phone"`), PC toast as fallback. Verified live.
 - "Disconnected" notification on link loss: phone over USB, else PC toast.
+- Plugging in USB while wireless works re-posts "Safe to unplug USB".
+- Keep-alive: schtasks `AutoWirelessADB-keepalive` every 10 min (no admin
+  needed); `watch.lock` keeps one watcher.
 - Startup shortcut installed and watcher running (log: `%LOCALAPPDATA%\AutoWirelessADB\watch.log`).
 - USB enable flow worked live (log 2026-11-27 11:23).
 - Logon watcher looked "silent" twice: cause found. The agent's tool shell sees
@@ -39,6 +42,8 @@ to TLS wireless ADB on allowed Wi-Fi. Repo: github.com/Horali/AutoWirelessADB
 - Phone notifications: `cmd notification post`. Android drops posts from root,
   so post as uid 2000 (`su 2000 -c`). Samsung Game Booster may hide them in games.
 - `status` must stay read-only.
+- A watcher started from the app's terminal panel dies when the app restarts
+  (seen 2026-11-28). Start it with `schtasks /Run /TN AutoWirelessADB-keepalive`.
 - Agent tools (Bash/PowerShell/Write, even with the sandbox off) see a SANDBOX
   copy of AppData. Read or edit the real config/logs only through the user's
   terminal (run_in_terminal), or ask the user. Empty allowlist now warns.
