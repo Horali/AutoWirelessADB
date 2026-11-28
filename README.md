@@ -41,7 +41,8 @@ as "not allowed".
 4. Run `py -3.12 -m autowirelessadb connect` to test one pass.
 5. Run `py -3.12 -m autowirelessadb install-startup` to start the watcher at
    logon. This adds `AutoWirelessADB.lnk` to your Startup folder (no admin
-   rights, no console window).
+   rights, no console window) and a keep-alive task that starts the watcher
+   again within 10 minutes if it stops. Only one watcher runs at a time.
 
 ## Commands
 

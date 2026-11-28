@@ -211,6 +211,19 @@ def test_reconnect_after_disconnect_announces_again():
         "Wireless ADB connected", "Wireless ADB disconnected", "Wireless ADB connected"]
 
 
+def test_usb_plug_in_while_wireless_reannounces():
+    phone = FakePhone(usb=False, wifi_enabled=True)
+    ctl, toasts, _ = make(phone)
+    ctl.tick()
+    ctl.tick()
+    assert len(toasts) == 1
+    phone.usb = True  # user plugs in the cable
+    ctl.tick()
+    ctl.tick()  # only once per plug-in
+    assert toasts[1] == ("Wireless ADB connected", f"Safe to unplug USB. ({phone.endpoint})")
+    assert len(toasts) == 2
+
+
 def test_watch_warns_when_allowlist_empty():
     phone = FakePhone()
     ctl, toasts, _ = make(phone)

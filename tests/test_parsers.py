@@ -160,14 +160,19 @@ def test_startup_install_writes_shortcut(tmp_path):
     assert calls[0][0] == "powershell.exe"
     assert "CreateShortcut" in script and str(lnk) in script
     assert "awadb_watch.pyw" in script
+    ka = calls[1]
+    assert ka[:2] == ["schtasks", "/Create"] and "MINUTE" in ka and "ONLOGON" not in ka
 
 
 def test_startup_uninstall(tmp_path):
     lnk = tmp_path / "x.lnk"
     lnk.write_text("")
-    assert startup.uninstall(lnk).ok
+    calls = []
+    fake = lambda a, t: calls.append(list(a)) or Result(0, "")
+    assert startup.uninstall(fake, lnk=lnk).ok
     assert not lnk.exists()
-    assert startup.uninstall(lnk).ok  # second call is harmless
+    assert startup.uninstall(fake, lnk=lnk).ok  # second call is harmless
+    assert calls[0][:2] == ["schtasks", "/Delete"]
 
 
 def test_post_notification_quotes_text():
@@ -185,3 +190,15 @@ def test_post_notification_quotes_text():
     import shlex
     inner = list(shlex.shlex(script, posix=True, punctuation_chars=True))
     assert "Safe; unplug $USB" in shlex.split(inner[inner.index("-c") + 1])
+
+
+def test_watch_lock_is_single_instance(tmp_path):
+    from autowirelessadb.cli import acquire_watch_lock
+
+    first = acquire_watch_lock(tmp_path / "watch.lock")
+    assert first is not None
+    assert acquire_watch_lock(tmp_path / "watch.lock") is None
+    first.close()  # like the process exiting
+    again = acquire_watch_lock(tmp_path / "watch.lock")
+    assert again is not None
+    again.close()

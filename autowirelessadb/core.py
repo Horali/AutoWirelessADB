@@ -57,6 +57,7 @@ class Controller:
         self._last_enable: float | None = None
         self._announced: str | None = None
         self._was_allowed: bool | None = None
+        self._last_usb: bool | None = None
 
     # --- helpers ----------------------------------------------------------
     def notify(self, title: str, body: str, serial: str | None = None) -> None:
@@ -159,7 +160,17 @@ class Controller:
 
     def _finish(self, st: Status) -> Status:
         """Notify on a new link, or on the loss of the link we announced."""
+        plugged_in = st.usb and self._last_usb is False
+        self._last_usb = st.usb
         if st.wireless:
+            if plugged_in and self._announced == st.wireless:
+                # USB plugged in while wireless already works: say so again,
+                # so the user knows the cable is not needed.
+                self.notify(
+                    "Wireless ADB connected",
+                    f"Safe to unplug USB. ({st.wireless})",
+                    st.wireless,
+                )
             self._announce(st.wireless, st.usb)
         elif self._announced:
             lost, self._announced = self._announced, None

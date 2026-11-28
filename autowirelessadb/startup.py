@@ -12,6 +12,9 @@ from pathlib import Path
 from . import runner as _runner
 
 SHORTCUT_NAME = "AutoWirelessADB.lnk"
+# A time-based task needs no admin rights (unlike ONLOGON). It only restarts a
+# dead watcher: the watch lock makes extra copies exit at once.
+KEEPALIVE_TASK = "AutoWirelessADB-keepalive"
 LAUNCHER = Path(__file__).resolve().parent.parent / "awadb_watch.pyw"
 
 
@@ -59,14 +62,29 @@ def install(run: _runner.Runner = _runner.run, lnk: Path | None = None) -> _runn
         ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", shortcut_script(lnk)],
         30,
     )
-    if res.ok:
-        return _runner.Result(0, f"Startup shortcut created: {lnk}")
-    return res
+    if not res.ok:
+        return res
+    lines = [f"Startup shortcut created: {lnk}"]
+    ka = run(
+        ["schtasks", "/Create", "/F", "/TN", KEEPALIVE_TASK, "/SC", "MINUTE", "/MO", "10",
+         "/TR", task_command()],
+        30,
+    )
+    if ka.ok:
+        lines.append(f"Keep-alive task '{KEEPALIVE_TASK}' created (restarts the watcher within 10 min).")
+    else:
+        lines.append(f"Keep-alive task not created: {(ka.stdout + ka.stderr).strip()}")
+    return _runner.Result(0, "\n".join(lines))
 
 
-def uninstall(lnk: Path | None = None) -> _runner.Result:
+def uninstall(run: _runner.Runner = _runner.run, lnk: Path | None = None) -> _runner.Result:
     lnk = lnk or shortcut_path()
+    lines = []
     if lnk.exists():
         lnk.unlink()
-        return _runner.Result(0, f"Removed {lnk}")
-    return _runner.Result(0, "No startup shortcut found")
+        lines.append(f"Removed {lnk}")
+    else:
+        lines.append("No startup shortcut found")
+    ka = run(["schtasks", "/Delete", "/F", "/TN", KEEPALIVE_TASK], 30)
+    lines.append("Removed keep-alive task" if ka.ok else "No keep-alive task found")
+    return _runner.Result(0, "\n".join(lines))

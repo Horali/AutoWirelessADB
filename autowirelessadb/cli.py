@@ -36,6 +36,25 @@ def setup_logging(verbose: bool, to_file: bool) -> None:
     )
 
 
+def acquire_watch_lock(path: Path | None = None):
+    """Hold a lock file for the life of the watcher. None if another holds it.
+
+    Windows frees the lock when the process dies, so a crash never leaves it stuck.
+    """
+    import msvcrt
+
+    path = path or (_config.log_dir() / "watch.lock")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    f = open(path, "a+")
+    f.seek(0)
+    try:
+        msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+    except OSError:
+        f.close()
+        return None
+    return f
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="autowirelessadb", description=__doc__)
     p.add_argument("--config", type=Path, help="config.toml path (default: %%APPDATA%%)")
@@ -107,6 +126,11 @@ def main(argv: list[str] | None = None) -> int:
             print(line)
         return 0 if st.wireless else 1
     if args.cmd == "watch":
+        lock = acquire_watch_lock()
+        if lock is None:
+            # The keep-alive task starts us every 10 min; one watcher is enough.
+            logging.debug("another watcher is running; exiting")
+            return 0
         try:
             if args.startup_delay > 0:
                 logging.info("startup delay %ss", args.startup_delay)
