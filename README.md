@@ -15,7 +15,8 @@ Each check (every 5 s in `watch` mode):
 3. If the phone advertises `_adb-tls-connect._tcp` over mDNS, and the mDNS
    name contains the phone serial, run `adb connect <ip:port>`. When the IP or
    the TLS port changes, connect to the new one and drop the old one.
-4. If the phone is on USB and no wireless link exists, check the phone SSID
+4. If the phone is on USB (or on a plaintext `ip:5555` link) and no TLS link
+   exists, check the phone SSID
    (`cmd wifi status`). If that SSID is also allowed, run
    `settings put global adb_wifi_enabled 1`, wait for the TLS endpoint,
    connect, and verify with `shell echo`.
@@ -43,6 +44,21 @@ as "not allowed".
    logon. This adds `AutoWirelessADB.lnk` to your Startup folder (no admin
    rights, no console window) and a keep-alive task that starts the watcher
    again within 10 minutes if it stops. Only one watcher runs at a time.
+
+## Several phones
+
+Put a list in the config instead of `serial`, and add names at the end of
+the file. The names show in the notifications.
+
+```toml
+serials = ["RRCY1032Y6F", "0953925324001286"]
+
+[names]
+"RRCY1032Y6F" = "Galaxy"
+"0953925324001286" = "Infinix"
+```
+
+Use the value of `adb shell getprop ro.serialno` for each phone.
 
 ## Commands
 
