@@ -11,11 +11,10 @@ X6815D (0953925324001286, Android 13, not rooted). Repo: github.com/Horali/AutoW
 
 ## Current state
 
-- PAUSED since 2026-12-01 15:0x (user uses a bank app). Real flag file
-  `%LOCALAPPDATA%\AutoWirelessADB\paused`. Galaxy: wireless debugging off,
-  port 5555 closed. Infinix: was unreachable, state not verified. Undo:
-  `py -3.12 -m autowirelessadb resume` in the user's terminal.
-- v0.1.0 works. 58 unit tests pass (`py -3.12 -m pytest -q`).
+- Running again since 2026-12-02 02:20 (pause removed). Infinix connected.
+  Galaxy wireless debugging was turned off by mistake on 2026-12-01; it needs
+  one USB plug-in (or the user turns Wireless debugging on) to come back.
+- v0.1.0 works. 60 unit tests pass (`py -3.12 -m pytest -q`).
 - Live `status` against the real phone is correct (USB + TLS link seen).
 - Allowlist (local config): "Pribadi", "Kos gk atas" (exact, case-sensitive).
 - Notifications go to the phone (`notify_target = "phone"`), PC toast as fallback. Verified live.
@@ -50,6 +49,8 @@ X6815D (0953925324001286, Android 13, not rooted). Repo: github.com/Horali/AutoW
   through it (same phone-SSID check). The ip:5555 link stays open; `off`
   only resets tcpip over USB.
 - adb work runs in a Haiku subagent (user rule).
+- `pause [phone]` / `resume [phone]` (serial or name). The user wants the
+  Galaxy ALWAYS on; confirm which phone before any pause.
 - `pause` flag beats every watcher (Startup shortcut and keep-alive too);
   killing the process alone is not enough, the shortcut starts a new one.
 - Phone notifications: `cmd notification post`. Android drops posts from root,
