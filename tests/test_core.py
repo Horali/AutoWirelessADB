@@ -418,7 +418,7 @@ def test_paused_watcher_touches_nothing():
         n["i"] += 1
         return n["i"] > 3
 
-    watch_many([ctl], stop, paused=lambda: True)
+    watch_many([ctl], stop, paused=lambda: True, phone_paused=lambda s: False)
     assert phone.adb_calls() == [] and toasts == []
 
 
@@ -433,7 +433,7 @@ def test_resume_after_pause_works_again():
         state["i"] += 1
         return state["i"] > 3
 
-    watch_many([ctl], stop, paused=lambda: state["i"] < 2)
+    watch_many([ctl], stop, paused=lambda: state["i"] < 2, phone_paused=lambda s: False)
     assert phone.wifi_enabled  # enabled once the pause ended
 
 
@@ -454,3 +454,18 @@ def test_off_closes_plaintext_port_over_network():
     assert not phone.wifi_enabled
     assert phone.tcp_port == ""  # adb usb ran over the ip:5555 link
     assert phone.connected == set()
+
+
+def test_paused_phone_is_skipped_others_run():
+    from autowirelessadb.core import watch_many
+
+    phone = FakePhone()
+    ctl, _, _ = make(phone)
+    n = {"i": 0}
+
+    def stop():
+        n["i"] += 1
+        return n["i"] > 2
+
+    watch_many([ctl], stop, paused=lambda: False, phone_paused=lambda s: s == SERIAL)
+    assert enabled_writes(phone) == []  # the paused phone was not touched

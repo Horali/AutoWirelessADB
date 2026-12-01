@@ -24,9 +24,22 @@ def log_dir() -> Path:
     return Path(base) / APP_NAME
 
 
-def pause_flag() -> Path:
-    """While this file exists, every watcher stays idle (see `pause` / `resume`)."""
-    return log_dir() / "paused"
+def pause_flag(serial: str | None = None) -> Path:
+    """While this file exists, watchers leave the phone alone (`pause` / `resume`).
+
+    No serial: the global flag (all phones). With a serial: that phone only.
+    """
+    return log_dir() / (f"paused-{serial}" if serial else "paused")
+
+
+def resolve_phone(cfg: "Config", name: str) -> str | None:
+    """Serial for a serial or a [names] value (case-insensitive), else None."""
+    if name in cfg.serials:
+        return name
+    for serial, label in cfg.names.items():
+        if label.lower() == name.lower() and serial in cfg.serials:
+            return serial
+    return None
 
 
 def default_config_path() -> Path:

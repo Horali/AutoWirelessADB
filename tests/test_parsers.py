@@ -221,3 +221,22 @@ def test_config_single_serial_still_works(tmp_path):
     p.write_text('serial = "ONLY"\n', encoding="utf-8")
     cfg = config.load(p)
     assert cfg.serials == ["ONLY"] and cfg.names == {}
+
+
+def test_per_phone_resume_keeps_others_paused(tmp_path, monkeypatch):
+    from autowirelessadb import cli
+
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    cfg = config.Config(serials=["GAL", "INF"], names={"GAL": "Galaxy", "INF": "Infinix"})
+    assert config.resolve_phone(cfg, "infinix") == "INF"
+    assert config.resolve_phone(cfg, "GAL") == "GAL"
+    assert config.resolve_phone(cfg, "nope") is None
+    config.pause_flag().parent.mkdir(parents=True)
+    config.pause_flag().write_text("x")  # everything paused
+    lines = cli.resume_phones(cfg, "INF")
+    assert not config.pause_flag().exists()
+    assert config.pause_flag("GAL").exists()  # Galaxy stays paused
+    assert not config.pause_flag("INF").exists()
+    assert lines[0] == "Resumed Infinix." and "Still paused: Galaxy" in lines
+    cli.resume_phones(cfg, None)
+    assert not config.pause_flag("GAL").exists()

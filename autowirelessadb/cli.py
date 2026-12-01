@@ -76,8 +76,10 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("install-startup", help="run `watch` at logon (Startup folder shortcut)")
     sub.add_parser("uninstall-startup", help="remove the Startup folder shortcut")
     sub.add_parser("config-path", help="print the config file path")
-    sub.add_parser("pause", help="stop all watchers from touching phones, then turn wireless ADB off")
-    sub.add_parser("resume", help="let the watcher work again")
+    pa = sub.add_parser("pause", help="stop watchers from touching phones, then turn wireless ADB off")
+    pa.add_argument("phone", nargs="?", help="serial or name (default: all phones)")
+    re_ = sub.add_parser("resume", help="let the watcher work again")
+    re_.add_argument("phone", nargs="?", help="serial or name (default: all phones)")
     al = sub.add_parser("allow", help="add a Wi-Fi network (exact SSID) to the allowlist")
     al.add_argument("ssid")
     return p
@@ -122,18 +124,26 @@ def main(argv: list[str] | None = None) -> int:
                 print()
             print("\n".join(_read_only_status(ctl, ssid)))
         return 0
-    if args.cmd == "resume":
-        _config.pause_flag().unlink(missing_ok=True)
-        print("Resumed. The running watcher picks this up within 5 s;")
-        print("the keep-alive task or the next logon starts one if none runs.")
-        return 0
-    if args.cmd == "pause":
+    if args.cmd in ("pause", "resume"):
+        serial = None
+        if args.phone:
+            serial = _config.resolve_phone(cfg, args.phone)
+            if serial is None:
+                print(f"Unknown phone {args.phone!r}. Use a serial or a name from [names].", file=sys.stderr)
+                return 2
+        if args.cmd == "resume":
+            print("\n".join(resume_phones(cfg, serial)))
+            print("A running watcher picks this up within 5 s;")
+            print("the keep-alive task or the next logon starts one if none runs.")
+            return 0
         # Set the flag first, so a running watcher cannot turn things back on.
-        flag = _config.pause_flag()
+        flag = _config.pause_flag(serial)
         flag.parent.mkdir(parents=True, exist_ok=True)
         flag.write_text("paused by the user\n", encoding="utf-8")
-        print(f"Paused ({flag}). Run `resume` to undo.")
+        print(f"Paused {serial or 'all phones'} ({flag}). Run `resume` to undo.")
         time.sleep(cfg.poll_interval + 1)  # let a running watcher see the flag
+        if serial:
+            ctls = [c for c in ctls if c.serial == serial]
         args.cmd = "off"
     if args.cmd == "off":
         for ctl in ctls:
@@ -166,6 +176,27 @@ def main(argv: list[str] | None = None) -> int:
             pass
         return 0
     return 1
+
+
+def resume_phones(cfg, serial: str | None) -> list[str]:
+    """Remove pause flags. With a serial, keep every OTHER phone paused."""
+    out = []
+    glob = _config.pause_flag()
+    if serial is None:
+        glob.unlink(missing_ok=True)
+        for s in cfg.serials:
+            _config.pause_flag(s).unlink(missing_ok=True)
+        return ["Resumed all phones."]
+    if glob.exists():
+        # Turn "all paused" into "each other phone paused", then drop the global flag.
+        for s in cfg.serials:
+            if s != serial:
+                _config.pause_flag(s).write_text("paused by the user\n", encoding="utf-8")
+                out.append(f"Still paused: {cfg.names.get(s, s)}")
+        glob.unlink()
+    _config.pause_flag(serial).unlink(missing_ok=True)
+    out.insert(0, f"Resumed {cfg.names.get(serial, serial)}.")
+    return out
 
 
 def _read_only_status(ctl: Controller, ssid: str | None) -> list[str]:

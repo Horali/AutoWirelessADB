@@ -329,16 +329,17 @@ def controllers_for(cfg: Config, **kw) -> list[Controller]:
     return [Controller(dataclasses.replace(cfg, serial=s), adb=adb, **kw) for s in cfg.serials]
 
 
-def _pause_file_exists() -> bool:
+def _pause_file_exists(serial: str | None = None) -> bool:
     from .config import pause_flag
 
-    return pause_flag().exists()
+    return pause_flag(serial).exists()
 
 
 def watch_many(
     ctls: list[Controller],
     stop: Callable[[], bool] = lambda: False,
     paused: Callable[[], bool] = _pause_file_exists,
+    phone_paused: Callable[[str], bool] = _pause_file_exists,
 ) -> None:
     first = ctls[0]
     cfg = first.cfg
@@ -364,6 +365,8 @@ def watch_many(
             ssid = first.get_ssid()  # one netsh call for all phones
             states = []
             for ctl in ctls:
+                if phone_paused(ctl.serial):
+                    continue  # this phone is paused; leave it alone
                 try:
                     st = ctl.tick(ssid, ssid_known=True)
                 except Exception:  # one bad phone must not stop the others
