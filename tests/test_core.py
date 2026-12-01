@@ -291,3 +291,115 @@ def test_notifications_off():
     ctl, toasts, _ = make(phone, notify_target="both", notifications=False)
     ctl.tick()
     assert toasts == [] and phone.notifications == []
+
+
+# --- several phones / legacy tcpip control link ------------------------------
+
+def test_legacy_link_enables_tls_without_usb():
+    # The Infinix case: no USB, only a plaintext ip:5555 link, TLS off.
+    phone = FakePhone(usb=False, tcp_port="5555")
+    phone.connected.add(f"{phone.ip}:5555")
+    ctl, toasts, _ = make(phone)
+    st = ctl.tick()
+    legacy = f"{phone.ip}:5555"
+    assert ["-s", legacy, "shell", "settings", "put", "global", "adb_wifi_enabled", "1"] in phone.adb_calls()
+    assert st.wireless == phone.endpoint  # TLS wins over the legacy link
+    assert st.legacy == legacy
+    assert legacy in phone.connected  # the legacy link is left alone
+    assert [t for t, _ in toasts] == ["Wireless ADB connected"]
+
+
+def test_legacy_link_backoff_holds():
+    phone = FakePhone(usb=False, tcp_port="5555", advertise_after_enable=False)
+    phone.connected.add(f"{phone.ip}:5555")
+    ctl, _, clock = make(phone)
+    ctl.tick()
+    ctl.tick()
+    assert len(enabled_writes(phone)) == 1  # no retry every 5 s
+    clock.t += 61
+    ctl.tick()
+    assert len(enabled_writes(phone)) == 2
+
+
+def test_legacy_link_respects_phone_ssid():
+    phone = FakePhone(usb=False, tcp_port="5555", phone_ssid="Neighbour")
+    phone.connected.add(f"{phone.ip}:5555")
+    ctl, _, _ = make(phone)
+    st = ctl.tick()
+    assert enabled_writes(phone) == []
+    assert st.wireless == f"{phone.ip}:5555"  # still reported, as plaintext
+
+
+def test_untrusted_wifi_drops_legacy_link_too():
+    phone = FakePhone(usb=False, tcp_port="5555", wifi_enabled=True)
+    phone.connected.add(f"{phone.ip}:5555")
+    ctl, _, _ = make(phone)
+    ctl.tick()
+    phone.pc_ssid = "Airport"
+    ctl.tick()
+    assert phone.connected == set()
+
+
+class TwoPhones:
+    """Routes adb calls to one of two FakePhones; merges devices and mDNS."""
+
+    def __init__(self, a: FakePhone, b: FakePhone, b_serial: str):
+        self.a, self.b, self.b_serial = a, b, b_serial
+
+    def _pick(self, args):
+        a = list(args)[1:]
+        if a and a[0] == "-s":
+            t = a[1]
+            if t == self.b_serial or t in self.b.connected:
+                return self.b
+            return self.a
+        if a and a[0] in ("connect", "disconnect"):
+            return self.b if a[1].startswith(self.b.ip + ":") else self.a
+        return None
+
+    def __call__(self, args, timeout=15.0):
+        args = list(args)
+        if args[0] == "netsh":
+            return self.a(args, timeout)
+        target = self._pick(args)
+        if target is self.b and args[1:3] == ["-s", self.b_serial]:
+            args = [args[0], "-s", "RRCY1032Y6F", *args[3:]]  # the fake knows one serial name
+        if target is not None:
+            res = target(args, timeout)
+            if target is self.b:
+                res.stdout = res.stdout.replace("RRCY1032Y6F", self.b_serial)
+            return res
+        ra, rb = self.a(args, timeout), self.b(args, timeout)
+        if args[1:] == ["devices"]:
+            lines_b = rb.stdout.replace("RRCY1032Y6F", self.b_serial).splitlines()[1:]
+            ra.stdout = ra.stdout.rstrip("\n") + "\n" + "\n".join(lines_b) + "\n"
+        else:  # mdns services
+            ra.stdout += rb.stdout.replace("RRCY1032Y6F", self.b_serial).split("\n", 1)[1]
+        return ra
+
+
+def test_two_phones_share_one_wifi_check():
+    from autowirelessadb.core import controllers_for, watch_many
+
+    galaxy = FakePhone(usb=False, wifi_enabled=True)
+    infinix = FakePhone(usb=False, ip="192.168.1.52", tls_port=40001, tcp_port="5555")
+    infinix.connected.add("192.168.1.52:5555")
+    runner = TwoPhones(galaxy, infinix, "INFINIX01")
+    clock = Clock()
+    toasts = []
+    cfg = Config(serial=SERIAL, adb_path=ADB, allowed_ssids=["HomeNet"], enable_timeout=10,
+                 notify_target="pc", serials=[SERIAL, "INFINIX01"], names={"INFINIX01": "Infinix"})
+    ctls = controllers_for(cfg, adb=Adb(ADB, runner), get_ssid=lambda: wifi.current_ssid(runner),
+                           toast=lambda t, b: toasts.append((t, b)), sleep=clock.sleep, clock=clock)
+    n = {"i": 0}
+
+    def stop():
+        n["i"] += 1
+        return n["i"] > 1  # one loop
+
+    watch_many(ctls, stop)
+    titles = sorted(t for t, _ in toasts)
+    assert titles == ["Wireless ADB connected", "Wireless ADB connected (Infinix)"]
+    assert infinix.wifi_enabled  # TLS turned on through its plaintext link
+    assert "192.168.1.52:40001" in infinix.connected
+    assert len([c for c in galaxy.calls if c[0] == "netsh"]) == 1  # one netsh for both

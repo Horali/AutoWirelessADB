@@ -12,7 +12,7 @@ from pathlib import Path
 
 from . import config as _config
 from . import startup as _startup
-from .core import Controller
+from .core import Controller, controllers_for, watch_many
 
 
 def setup_logging(verbose: bool, to_file: bool) -> None:
@@ -110,21 +110,32 @@ def main(argv: list[str] | None = None) -> int:
         print(f"No allowed_ssids set. Edit {cfg_path} first.", file=sys.stderr)
         if args.cmd == "connect":
             return 2
-    ctl = Controller(cfg)
+    ctls = controllers_for(cfg)
 
     if args.cmd == "status":
         # status is read-only: it never connects, enables or disconnects.
-        print("\n".join(_read_only_status(ctl)))
+        ssid = ctls[0].get_ssid()
+        for i, ctl in enumerate(ctls):
+            if i:
+                print()
+            print("\n".join(_read_only_status(ctl, ssid)))
         return 0
     if args.cmd == "off":
-        for line in ctl.turn_off():
-            print(line)
+        for ctl in ctls:
+            for line in ctl.turn_off():
+                print(f"[{ctl.serial}] {line}")
         return 0
     if args.cmd == "connect":
-        st = ctl.tick()
-        for line in st.lines() + st.actions:
-            print(line)
-        return 0 if st.wireless else 1
+        ssid = ctls[0].get_ssid()
+        ok = True
+        for i, ctl in enumerate(ctls):
+            st = ctl.tick(ssid, ssid_known=True)
+            if i:
+                print()
+            for line in st.lines() + st.actions:
+                print(line)
+            ok = ok and bool(st.wireless)
+        return 0 if ok else 1
     if args.cmd == "watch":
         lock = acquire_watch_lock()
         if lock is None:
@@ -135,27 +146,28 @@ def main(argv: list[str] | None = None) -> int:
             if args.startup_delay > 0:
                 logging.info("startup delay %ss", args.startup_delay)
                 time.sleep(args.startup_delay)
-            ctl.watch()
+            watch_many(ctls)
         except KeyboardInterrupt:
             pass
         return 0
     return 1
 
 
-def _read_only_status(ctl: Controller) -> list[str]:
+def _read_only_status(ctl: Controller, ssid: str | None) -> list[str]:
     from .adb import tls_endpoint_for
     from .core import Status
 
     cfg = ctl.cfg
-    st = Status()
-    st.ssid = ctl.get_ssid()
+    st = Status(serial=ctl.serial, label=ctl.label)
+    st.ssid = ssid
     st.ssid_allowed = cfg.ssid_allowed(st.ssid)
     devices = ctl.adb.devices()
-    st.usb = devices.get(cfg.serial) == "device"
-    st.wireless = ctl.find_wireless(devices)
-    st.tls_endpoint = tls_endpoint_for(ctl.adb.mdns_services(), cfg.serial)
+    st.usb = devices.get(ctl.serial) == "device"
+    tls, st.legacy = ctl.find_links(devices)
+    st.wireless = tls or st.legacy
+    st.tls_endpoint = tls_endpoint_for(ctl.adb.mdns_services(), ctl.serial)
     lines = st.lines()
-    reach = cfg.serial if st.usb else st.wireless
+    reach = ctl.serial if st.usb else st.wireless
     if reach:
         enabled = ctl.adb.wifi_debugging_enabled(reach)
         lines.append(f"adb_wifi_enabled: {enabled}")

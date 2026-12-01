@@ -1,7 +1,8 @@
-"""The watcher logic. One `tick()` checks state once and fixes what it can."""
+"""The watcher logic. One `tick()` checks one phone once and fixes what it can."""
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 import time
 from dataclasses import dataclass, field
@@ -14,30 +15,44 @@ from .config import Config
 
 log = logging.getLogger(__name__)
 
-ENABLE_BACKOFF = 60.0  # seconds between enable attempts for one USB session
+ENABLE_BACKOFF = 60.0  # seconds between enable attempts while a control link exists
 HEARTBEAT = 1800.0  # seconds between "alive" log lines in watch mode
+LEGACY_PORT = ":5555"  # `adb tcpip 5555`: plaintext, not TLS
+
+
+def is_legacy(net_serial: str) -> bool:
+    return net_serial.endswith(LEGACY_PORT)
 
 
 @dataclass
 class Status:
+    serial: str = ""
+    label: str = ""
     ssid: str | None = None
     ssid_allowed: bool = False
     usb: bool = False
-    wireless: str | None = None  # connected network serial (ip:port)
+    wireless: str | None = None  # best network link: TLS if any, else legacy
+    legacy: str | None = None  # plaintext ip:5555 link, if any
     tls_endpoint: str | None = None  # what mDNS advertises right now
     actions: list[str] = field(default_factory=list)
 
     def lines(self) -> list[str]:
+        kind = ""
+        if self.wireless:
+            kind = " (plaintext tcpip)" if is_legacy(self.wireless) else " (TLS)"
         return [
+            f"Phone        : {self.label or self.serial} [{self.serial}]",
             f"Windows SSID : {self.ssid or '(none / hidden)'}"
             f" ({'allowed' if self.ssid_allowed else 'NOT allowed'})",
             f"USB          : {'connected' if self.usb else 'not connected'}",
             f"mDNS TLS     : {self.tls_endpoint or '(not advertised)'}",
-            f"Wireless ADB : {self.wireless or 'not connected'}",
+            f"Wireless ADB : {(self.wireless or 'not connected') + kind}",
         ]
 
 
 class Controller:
+    """Watches one phone (cfg.serial)."""
+
     def __init__(
         self,
         cfg: Config,
@@ -59,9 +74,19 @@ class Controller:
         self._was_allowed: bool | None = None
         self._last_usb: bool | None = None
 
+    @property
+    def serial(self) -> str:
+        return self.cfg.serial
+
+    @property
+    def label(self) -> str:
+        return self.cfg.names.get(self.serial, "")
+
     # --- helpers ----------------------------------------------------------
     def notify(self, title: str, body: str, serial: str | None = None) -> None:
         """Notify on the phone (through `serial`), the PC, or both."""
+        if self.label:
+            title = f"{title} ({self.label})"
         log.info("notify: %s - %s", title, body)
         if not self.cfg.notifications:
             return
@@ -79,13 +104,21 @@ class Controller:
             self._serial_cache[net_serial] = self.adb.get_serialno(net_serial)
         return self._serial_cache[net_serial]
 
-    def find_wireless(self, devices: dict[str, str]) -> str | None:
-        """Return the network serial that belongs to our phone, if any."""
+    def find_links(self, devices: dict[str, str]) -> tuple[str | None, str | None]:
+        """(TLS link, legacy ip:5555 link) that belong to this phone."""
+        tls = legacy = None
         for serial, state in devices.items():
-            if state == "device" and is_network_serial(serial):
-                if self._owner(serial) == self.cfg.serial:
-                    return serial
-        return None
+            if state == "device" and is_network_serial(serial) and self._owner(serial) == self.serial:
+                if is_legacy(serial):
+                    legacy = legacy or serial
+                else:
+                    tls = tls or serial
+        return tls, legacy
+
+    def find_wireless(self, devices: dict[str, str]) -> str | None:
+        """Best network link of this phone: TLS first, else legacy."""
+        tls, legacy = self.find_links(devices)
+        return tls or legacy
 
     def _forget(self, net_serial: str) -> None:
         # _announced is left alone on purpose: _finish() uses it to notice a lost link.
@@ -96,8 +129,8 @@ class Controller:
             log.info("connect %s failed", endpoint)
             return False
         self._serial_cache.pop(endpoint, None)
-        if self._owner(endpoint) != self.cfg.serial or not self.adb.responds(endpoint):
-            log.warning("%s connected but is not %s or does not respond", endpoint, self.cfg.serial)
+        if self._owner(endpoint) != self.serial or not self.adb.responds(endpoint):
+            log.warning("%s connected but is not %s or does not respond", endpoint, self.serial)
             self.adb.disconnect(endpoint)
             self._forget(endpoint)
             return False
@@ -114,51 +147,59 @@ class Controller:
             self.notify("Wireless ADB connected", endpoint, endpoint)
 
     # --- main step --------------------------------------------------------
-    def tick(self) -> Status:
-        st = Status()
-        st.ssid = self.get_ssid()
+    def tick(self, ssid: str | None = None, ssid_known: bool = False) -> Status:
+        """One check. Pass `ssid` with ssid_known=True to share one netsh call."""
+        st = Status(serial=self.serial, label=self.label)
+        st.ssid = ssid if ssid_known else self.get_ssid()
         st.ssid_allowed = self.cfg.ssid_allowed(st.ssid)
         devices = self.adb.devices()
-        st.usb = devices.get(self.cfg.serial) == "device"
-        st.wireless = self.find_wireless(devices)
+        st.usb = devices.get(self.serial) == "device"
+        tls, st.legacy = self.find_links(devices)
+        st.wireless = tls or st.legacy
+        # A link that can run shell commands: USB, else the plaintext tcpip link.
+        control = self.serial if st.usb else st.legacy
 
         if st.ssid_allowed != self._was_allowed:
-            log.info("SSID %r allowed=%s", st.ssid, st.ssid_allowed)
+            log.info("[%s] SSID %r allowed=%s", self.serial, st.ssid, st.ssid_allowed)
             self._was_allowed = st.ssid_allowed
-        if not st.usb:
-            self._last_enable = None  # new USB plug-in gets a fresh attempt
+        if control is None:
+            self._last_enable = None  # a new USB plug-in gets a fresh attempt
 
         if not st.ssid_allowed:
-            if st.wireless and self.cfg.disconnect_on_untrusted:
-                self.adb.disconnect(st.wireless)
-                self._forget(st.wireless)
-                st.actions.append(f"disconnected {st.wireless} (untrusted Wi-Fi)")
-                st.wireless = None
-            return self._finish(st)
+            if self.cfg.disconnect_on_untrusted:
+                for link in {tls, st.legacy} - {None}:
+                    self.adb.disconnect(link)
+                    self._forget(link)
+                    st.actions.append(f"disconnected {link} (untrusted Wi-Fi)")
+                st.wireless = st.legacy = None
+            return self._finish(st, control if st.usb else None)
 
-        st.tls_endpoint = tls_endpoint_for(self.adb.mdns_services(), self.cfg.serial)
+        st.tls_endpoint = tls_endpoint_for(self.adb.mdns_services(), self.serial)
 
         # adb's own mDNS auto-connect names the device "adb-<serial>-..."; that counts.
-        auto_named = bool(st.wireless and st.wireless.startswith("adb-"))
-        if st.tls_endpoint and st.wireless != st.tls_endpoint and not auto_named:
+        auto_named = bool(tls and tls.startswith("adb-"))
+        if st.tls_endpoint and tls != st.tls_endpoint and not auto_named:
             # Not connected yet, or the IP / TLS port rotated.
-            old = st.wireless
+            old = tls
             if self._connect_verified(st.tls_endpoint):
                 st.actions.append(f"connected {st.tls_endpoint}")
-                if old and old != st.tls_endpoint and not old.endswith(":5555"):
+                if old:
                     self.adb.disconnect(old)
                     self._forget(old)
                     st.actions.append(f"dropped stale {old}")
-                st.wireless = st.tls_endpoint
-        elif not st.wireless and st.usb and self._may_enable():
-            endpoint = self.enable_wireless()
+                tls = st.tls_endpoint
+        elif not tls and control and self._may_enable():
+            endpoint = self.enable_wireless(control)
             if endpoint:
                 st.actions.append(f"enabled and connected {endpoint}")
-                st.wireless = endpoint
+                if not is_legacy(endpoint):
+                    tls = endpoint
+                else:
+                    st.legacy = endpoint
+        st.wireless = tls or st.legacy
+        return self._finish(st, control)
 
-        return self._finish(st)
-
-    def _finish(self, st: Status) -> Status:
+    def _finish(self, st: Status, control: str | None) -> Status:
         """Notify on a new link, or on the loss of the link we announced."""
         plugged_in = st.usb and self._last_usb is False
         self._last_usb = st.usb
@@ -181,9 +222,9 @@ class Controller:
             else:
                 why = f"The link to {lost} stopped."
             st.actions.append(f"lost {lost}")
-            # The wireless link is gone, so only USB can still reach the phone.
-            # With no USB, notify() falls back to the PC toast.
-            self.notify("Wireless ADB disconnected", why, self.cfg.serial if st.usb else None)
+            # Only a remaining link (usually USB) can still reach the phone.
+            # With none, notify() falls back to the PC toast.
+            self.notify("Wireless ADB disconnected", why, control)
         return st
 
     def _may_enable(self) -> bool:
@@ -193,43 +234,41 @@ class Controller:
         self._last_enable = now
         return True
 
-    # --- USB -> wireless --------------------------------------------------
-    def enable_wireless(self) -> str | None:
-        """Turn on Wireless debugging over USB, then connect over TLS.
-
-        Returns the connected endpoint, or None.
+    # --- control link -> TLS wireless ---------------------------------------
+    def enable_wireless(self, control: str | None = None) -> str | None:
+        """Turn on Wireless debugging through `control` (USB or legacy tcpip),
+        then connect over TLS. Returns the connected endpoint, or None.
         """
-        serial = self.cfg.serial
-        phone_ssid = self.adb.phone_ssid(serial)
+        control = control or self.serial
+        phone_ssid = self.adb.phone_ssid(control)
         if not self.cfg.ssid_allowed(phone_ssid):
-            log.warning("phone Wi-Fi %r is not allowed; not enabling", phone_ssid)
+            log.warning("[%s] phone Wi-Fi %r is not allowed; not enabling", self.serial, phone_ssid)
             return None
 
-        log.info("enabling adb_wifi_enabled on %s", serial)
-        if not self.adb.set_wifi_debugging(serial, True):
-            log.warning("could not set adb_wifi_enabled")
+        log.info("[%s] enabling adb_wifi_enabled via %s", self.serial, control)
+        if not self.adb.set_wifi_debugging(control, True):
+            log.warning("[%s] could not set adb_wifi_enabled", self.serial)
             return None
 
         deadline = self.clock() + self.cfg.enable_timeout
         while self.clock() < deadline:
-            endpoint = tls_endpoint_for(self.adb.mdns_services(), serial)
+            endpoint = tls_endpoint_for(self.adb.mdns_services(), self.serial)
             if endpoint and self._connect_verified(endpoint):
                 return endpoint
             self.sleep(2)
 
-        if self.cfg.fallback_tcpip:
+        if self.cfg.fallback_tcpip and control == self.serial:
             return self._fallback_tcpip()
-        log.warning("TLS endpoint did not come up in %ss", self.cfg.enable_timeout)
+        log.warning("[%s] TLS endpoint did not come up in %ss", self.serial, self.cfg.enable_timeout)
         return None
 
     def _fallback_tcpip(self) -> str | None:
-        serial = self.cfg.serial
-        ip = self.adb.wlan_ip(serial)
+        ip = self.adb.wlan_ip(self.serial)
         if not ip:
             log.warning("fallback: no wlan0 IP")
             return None
         log.warning("fallback: legacy adb tcpip 5555 (plaintext)")
-        if not self.adb.tcpip(serial, 5555):
+        if not self.adb.tcpip(self.serial, 5555):
             return None
         self.sleep(3)
         endpoint = f"{ip}:5555"
@@ -240,39 +279,62 @@ class Controller:
         """Disable Wireless debugging on the phone and drop PC connections."""
         done: list[str] = []
         devices = self.adb.devices()
-        wireless = self.find_wireless(devices)
-        # Prefer USB for the shell; fall back to the wireless link itself.
-        target = self.cfg.serial if devices.get(self.cfg.serial) == "device" else wireless
+        tls, legacy = self.find_links(devices)
+        usb = devices.get(self.serial) == "device"
+        # Prefer USB for the shell; fall back to a network link.
+        target = self.serial if usb else (tls or legacy)
         if target is None:
             done.append("phone not reachable over USB or Wi-Fi; nothing changed on the phone")
         else:
             if self.adb.set_wifi_debugging(target, False):
                 done.append("adb_wifi_enabled = 0")
-            if target == self.cfg.serial and self.adb.tcp_port(target):
+            if usb and self.adb.tcp_port(target):
                 if self.adb.usb(target):
                     done.append("legacy tcpip mode off (adb usb)")
-        if wireless:
-            self.adb.disconnect(wireless)
-            self._forget(wireless)
-            done.append(f"disconnected {wireless}")
+        for link in (tls, legacy):
+            if link:
+                self.adb.disconnect(link)
+                self._forget(link)
+                done.append(f"disconnected {link}")
         return done
 
     def watch(self, stop: Callable[[], bool] = lambda: False) -> None:
-        log.info("watching %s (allowed SSIDs: %s)", self.cfg.serial, self.cfg.allowed_ssids)
-        if not self.cfg.allowed_ssids:
-            # Without this the watcher idles forever and nobody notices.
-            log.warning("allowed_ssids is empty: wireless ADB will never be used")
-            self.notify("AutoWirelessADB is idle", "No allowed Wi-Fi in config.toml. Run: autowirelessadb allow <SSID>")
-        next_heartbeat = self.clock()
-        while not stop():
-            try:
-                st = self.tick()
+        watch_many([self], stop)
+
+
+def controllers_for(cfg: Config, **kw) -> list[Controller]:
+    """One Controller per phone in cfg.serials, sharing one Adb."""
+    adb = kw.pop("adb", None) or Adb(cfg.adb_path)
+    return [Controller(dataclasses.replace(cfg, serial=s), adb=adb, **kw) for s in cfg.serials]
+
+
+def watch_many(ctls: list[Controller], stop: Callable[[], bool] = lambda: False) -> None:
+    first = ctls[0]
+    cfg = first.cfg
+    log.info("watching %s (allowed SSIDs: %s)", [c.serial for c in ctls], cfg.allowed_ssids)
+    if not cfg.allowed_ssids:
+        # Without this the watcher idles forever and nobody notices.
+        log.warning("allowed_ssids is empty: wireless ADB will never be used")
+        first.notify("AutoWirelessADB is idle", "No allowed Wi-Fi in config.toml. Run: autowirelessadb allow <SSID>")
+    next_heartbeat = first.clock()
+    while not stop():
+        try:
+            ssid = first.get_ssid()  # one netsh call for all phones
+            states = []
+            for ctl in ctls:
+                try:
+                    st = ctl.tick(ssid, ssid_known=True)
+                except Exception:  # one bad phone must not stop the others
+                    log.exception("[%s] tick failed", ctl.serial)
+                    continue
                 for action in st.actions:
-                    log.info(action)
-                if self.clock() >= next_heartbeat:
-                    # Proof of life, so a silent log means a real problem.
-                    log.info("alive: ssid=%r usb=%s wireless=%s", st.ssid, st.usb, st.wireless)
-                    next_heartbeat = self.clock() + HEARTBEAT
-            except Exception:  # keep the watcher alive
-                log.exception("tick failed")
-            self.sleep(self.cfg.poll_interval)
+                    log.info("[%s] %s", ctl.serial, action)
+                states.append(st)
+            if first.clock() >= next_heartbeat:
+                # Proof of life, so a silent log means a real problem.
+                for st in states:
+                    log.info("alive: [%s] ssid=%r usb=%s wireless=%s", st.serial, st.ssid, st.usb, st.wireless)
+                next_heartbeat = first.clock() + HEARTBEAT
+        except Exception:  # keep the watcher alive
+            log.exception("tick failed")
+        first.sleep(cfg.poll_interval)

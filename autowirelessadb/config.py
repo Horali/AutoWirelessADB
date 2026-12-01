@@ -31,8 +31,13 @@ def default_config_path() -> Path:
 DEFAULT_TOML = f"""\
 # AutoWirelessADB config. This file is local only; never commit it.
 
-# USB serial of the phone (adb -s <serial>).
+# USB serial of the phone (adb -s <serial>; `getprop ro.serialno`).
 serial = "{DEFAULT_SERIAL}"
+# More than one phone? Use a list instead (it replaces `serial`):
+# serials = ["{DEFAULT_SERIAL}", "OTHER_SERIAL"]
+# Optional names for notifications go in a table at the END of this file:
+# [names]
+# "{DEFAULT_SERIAL}" = "Galaxy"
 
 # Full path to adb.exe.
 adb_path = '{DEFAULT_ADB}'
@@ -74,6 +79,10 @@ class Config:
     disconnect_on_untrusted: bool = True
     notifications: bool = True
     notify_target: str = "phone"  # "phone" | "pc" | "both"
+    # Several phones: serials = ["A", "B"]. Empty means [serial].
+    serials: list[str] = field(default_factory=list)
+    # Optional friendly names, from a [names] table: { "<serial>" = "Galaxy" }.
+    names: dict[str, str] = field(default_factory=dict)
 
     def ssid_allowed(self, ssid: str | None) -> bool:
         # Fail closed: unknown SSID is never allowed.
@@ -113,4 +122,7 @@ def load(path: Path | None = None, create: bool = True) -> Config:
         if key in data:
             setattr(cfg, key, data[key])
     cfg.allowed_ssids = [str(s) for s in cfg.allowed_ssids]
+    cfg.serials = [str(s) for s in cfg.serials] or [cfg.serial]
+    cfg.serial = cfg.serials[0]
+    cfg.names = {str(k): str(v) for k, v in dict(cfg.names).items()}
     return cfg

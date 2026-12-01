@@ -202,3 +202,22 @@ def test_watch_lock_is_single_instance(tmp_path):
     again = acquire_watch_lock(tmp_path / "watch.lock")
     assert again is not None
     again.close()
+
+
+def test_config_serials_and_names(tmp_path):
+    p = tmp_path / "config.toml"
+    p.write_text(
+        'serials = ["A1", "B2"]\nallowed_ssids = ["X"]\n\n[names]\n"B2" = "Infinix"\n',
+        encoding="utf-8",
+    )
+    cfg = config.load(p)
+    assert cfg.serials == ["A1", "B2"]
+    assert cfg.serial == "A1"
+    assert cfg.names == {"B2": "Infinix"}
+
+
+def test_config_single_serial_still_works(tmp_path):
+    p = tmp_path / "config.toml"
+    p.write_text('serial = "ONLY"\n', encoding="utf-8")
+    cfg = config.load(p)
+    assert cfg.serials == ["ONLY"] and cfg.names == {}
