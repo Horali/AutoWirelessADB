@@ -24,6 +24,11 @@ def log_dir() -> Path:
     return Path(base) / APP_NAME
 
 
+def pause_flag() -> Path:
+    """While this file exists, every watcher stays idle (see `pause` / `resume`)."""
+    return log_dir() / "paused"
+
+
 def default_config_path() -> Path:
     return app_dir() / "config.toml"
 

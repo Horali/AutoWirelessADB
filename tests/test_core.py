@@ -403,3 +403,54 @@ def test_two_phones_share_one_wifi_check():
     assert infinix.wifi_enabled  # TLS turned on through its plaintext link
     assert "192.168.1.52:40001" in infinix.connected
     assert len([c for c in galaxy.calls if c[0] == "netsh"]) == 1  # one netsh for both
+
+
+# --- pause / off without a link -----------------------------------------------
+
+def test_paused_watcher_touches_nothing():
+    from autowirelessadb.core import watch_many
+
+    phone = FakePhone()  # USB in, allowed Wi-Fi: normally it would enable
+    ctl, toasts, _ = make(phone)
+    n = {"i": 0}
+
+    def stop():
+        n["i"] += 1
+        return n["i"] > 3
+
+    watch_many([ctl], stop, paused=lambda: True)
+    assert phone.adb_calls() == [] and toasts == []
+
+
+def test_resume_after_pause_works_again():
+    from autowirelessadb.core import watch_many
+
+    phone = FakePhone()
+    ctl, _, _ = make(phone)
+    state = {"i": 0}
+
+    def stop():
+        state["i"] += 1
+        return state["i"] > 3
+
+    watch_many([ctl], stop, paused=lambda: state["i"] < 2)
+    assert phone.wifi_enabled  # enabled once the pause ended
+
+
+def test_off_reaches_phone_through_mdns_when_no_link():
+    # The 2026-12-01 case: PC had no link, the phone still advertised TLS.
+    phone = FakePhone(usb=False, wifi_enabled=True)
+    ctl, _, _ = make(phone)
+    done = ctl.turn_off()
+    assert not phone.wifi_enabled
+    assert "adb_wifi_enabled = 0" in done
+
+
+def test_off_closes_plaintext_port_over_network():
+    phone = FakePhone(usb=False, wifi_enabled=True, tcp_port="5555")
+    phone.connected.add(f"{phone.ip}:5555")
+    ctl, _, _ = make(phone)
+    ctl.turn_off()
+    assert not phone.wifi_enabled
+    assert phone.tcp_port == ""  # adb usb ran over the ip:5555 link
+    assert phone.connected == set()

@@ -76,6 +76,8 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("install-startup", help="run `watch` at logon (Startup folder shortcut)")
     sub.add_parser("uninstall-startup", help="remove the Startup folder shortcut")
     sub.add_parser("config-path", help="print the config file path")
+    sub.add_parser("pause", help="stop all watchers from touching phones, then turn wireless ADB off")
+    sub.add_parser("resume", help="let the watcher work again")
     al = sub.add_parser("allow", help="add a Wi-Fi network (exact SSID) to the allowlist")
     al.add_argument("ssid")
     return p
@@ -120,6 +122,19 @@ def main(argv: list[str] | None = None) -> int:
                 print()
             print("\n".join(_read_only_status(ctl, ssid)))
         return 0
+    if args.cmd == "resume":
+        _config.pause_flag().unlink(missing_ok=True)
+        print("Resumed. The running watcher picks this up within 5 s;")
+        print("the keep-alive task or the next logon starts one if none runs.")
+        return 0
+    if args.cmd == "pause":
+        # Set the flag first, so a running watcher cannot turn things back on.
+        flag = _config.pause_flag()
+        flag.parent.mkdir(parents=True, exist_ok=True)
+        flag.write_text("paused by the user\n", encoding="utf-8")
+        print(f"Paused ({flag}). Run `resume` to undo.")
+        time.sleep(cfg.poll_interval + 1)  # let a running watcher see the flag
+        args.cmd = "off"
     if args.cmd == "off":
         for ctl in ctls:
             for line in ctl.turn_off():

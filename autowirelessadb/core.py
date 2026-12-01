@@ -281,15 +281,28 @@ class Controller:
         devices = self.adb.devices()
         tls, legacy = self.find_links(devices)
         usb = devices.get(self.serial) == "device"
+        if not (usb or tls or legacy):
+            # No link yet: reach the phone through what it advertises on mDNS.
+            for endpoint in self._advertised():
+                if self._connect_verified(endpoint):
+                    if is_legacy(endpoint):
+                        legacy = endpoint
+                    else:
+                        tls = endpoint
+                    break
         # Prefer USB for the shell; fall back to a network link.
         target = self.serial if usb else (tls or legacy)
         if target is None:
             done.append("phone not reachable over USB or Wi-Fi; nothing changed on the phone")
         else:
+            tcp_on = bool(self.adb.tcp_port(target))
             if self.adb.set_wifi_debugging(target, False):
                 done.append("adb_wifi_enabled = 0")
-            if usb and self.adb.tcp_port(target):
-                if self.adb.usb(target):
+            if tcp_on:
+                # Restart adbd in USB-only mode: closes the plaintext port 5555.
+                # Over a network link this drops that link, which is the point.
+                via = target if usb else (legacy or target)
+                if self.adb.usb(via):
                     done.append("legacy tcpip mode off (adb usb)")
         for link in (tls, legacy):
             if link:
@@ -297,6 +310,14 @@ class Controller:
                 self._forget(link)
                 done.append(f"disconnected {link}")
         return done
+
+    def _advertised(self) -> list[str]:
+        """This phone's mDNS endpoints: TLS first, then plaintext _adb._tcp."""
+        prefix = f"adb-{self.serial}-"
+        services = [s for s in self.adb.mdns_services() if s.name.startswith(prefix)]
+        tls = [s.endpoint for s in services if s.service == "_adb-tls-connect._tcp"]
+        plain = [s.endpoint for s in services if s.service == "_adb._tcp"]
+        return tls + plain
 
     def watch(self, stop: Callable[[], bool] = lambda: False) -> None:
         watch_many([self], stop)
@@ -308,7 +329,17 @@ def controllers_for(cfg: Config, **kw) -> list[Controller]:
     return [Controller(dataclasses.replace(cfg, serial=s), adb=adb, **kw) for s in cfg.serials]
 
 
-def watch_many(ctls: list[Controller], stop: Callable[[], bool] = lambda: False) -> None:
+def _pause_file_exists() -> bool:
+    from .config import pause_flag
+
+    return pause_flag().exists()
+
+
+def watch_many(
+    ctls: list[Controller],
+    stop: Callable[[], bool] = lambda: False,
+    paused: Callable[[], bool] = _pause_file_exists,
+) -> None:
     first = ctls[0]
     cfg = first.cfg
     log.info("watching %s (allowed SSIDs: %s)", [c.serial for c in ctls], cfg.allowed_ssids)
@@ -317,8 +348,19 @@ def watch_many(ctls: list[Controller], stop: Callable[[], bool] = lambda: False)
         log.warning("allowed_ssids is empty: wireless ADB will never be used")
         first.notify("AutoWirelessADB is idle", "No allowed Wi-Fi in config.toml. Run: autowirelessadb allow <SSID>")
     next_heartbeat = first.clock()
+    was_paused = False
     while not stop():
         try:
+            if paused():
+                # Paused by the user (`pause`): touch nothing on any phone.
+                if not was_paused:
+                    log.info("paused: not touching any phone until `resume`")
+                    was_paused = True
+                first.sleep(cfg.poll_interval)
+                continue
+            if was_paused:
+                log.info("resumed")
+                was_paused = False
             ssid = first.get_ssid()  # one netsh call for all phones
             states = []
             for ctl in ctls:
