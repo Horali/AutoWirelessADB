@@ -1,7 +1,8 @@
 # HANDOFF: AutoWirelessADB
 
-Windows watcher that moves the Galaxy S25+ (serial RRCY1032Y6F, SM-S936B)
-to TLS wireless ADB on allowed Wi-Fi. Repo: github.com/Horali/AutoWirelessADB
+Windows watcher that moves Android phones to TLS wireless ADB on allowed
+Wi-Fi. Phones: Galaxy S25+ (RRCY1032Y6F, SM-S936B, rooted) and Infinix
+X6815D (0953925324001286, Android 13, not rooted). Repo: github.com/Horali/AutoWirelessADB
 (private, `main`).
 
 ## Active tasks
@@ -10,7 +11,7 @@ to TLS wireless ADB on allowed Wi-Fi. Repo: github.com/Horali/AutoWirelessADB
 
 ## Current state
 
-- v0.1.0 works. 47 unit tests pass (`py -3.12 -m pytest -q`).
+- v0.1.0 works. 54 unit tests pass (`py -3.12 -m pytest -q`).
 - Live `status` against the real phone is correct (USB + TLS link seen).
 - Allowlist (local config): "Pribadi", "Kos gk atas" (exact, case-sensitive).
 - Notifications go to the phone (`notify_target = "phone"`), PC toast as fallback. Verified live.
@@ -20,6 +21,8 @@ to TLS wireless ADB on allowed Wi-Fi. Repo: github.com/Horali/AutoWirelessADB
   needed); `watch.lock` keeps one watcher.
 - Startup shortcut installed and watcher running (log: `%LOCALAPPDATA%\AutoWirelessADB\watch.log`).
 - USB enable flow worked live (log 2026-11-27 11:23).
+- Multi-phone: `serials` + `[names]` in the real config. Infinix TLS was
+  turned on through its plaintext ip:5555 link, live, 2026-12-01.
 - Logon watcher looked "silent" twice: cause found. The agent's tool shell sees
   a sandboxed copy of %APPDATA%/%LOCALAPPDATA%; the real config had an empty
   allowlist. Fixed in the real file via the user's terminal on 2026-11-27.
@@ -39,6 +42,10 @@ to TLS wireless ADB on allowed Wi-Fi. Repo: github.com/Horali/AutoWirelessADB
 - Security: fail closed. Both the Windows SSID and the phone SSID must be in
   the allowlist before `adb_wifi_enabled 1`. Legacy tcpip is opt-in only.
 - Toasts use WinRT through PowerShell (no extra packages).
+- No USB but a plaintext ip:5555 link: it is a control link; enable TLS
+  through it (same phone-SSID check). The ip:5555 link stays open; `off`
+  only resets tcpip over USB.
+- adb work runs in a Haiku subagent (user rule).
 - Phone notifications: `cmd notification post`. Android drops posts from root,
   so post as uid 2000 (`su 2000 -c`). Samsung Game Booster may hide them in games.
 - `status` must stay read-only.
